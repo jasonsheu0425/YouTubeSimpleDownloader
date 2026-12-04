@@ -252,6 +252,38 @@ def test_local_clip_worker_uses_fixed_single_item_contract(
     assert transcode_call["output_dir"] == output
 
 
+def test_local_transcode_default_passes_source_folder_sentinel(qapp, monkeypatch, tmp_path):
+    source = _source_file(tmp_path)
+    window = app_module.MainWindow()
+    monkeypatch.setattr(app_module.LocalTranscodeWorker, "start", lambda self: None)
+    try:
+        window.start_local_transcode([str(source)])
+        assert window.worker is not None
+        assert window.worker.output_dir is None
+        calls = []
+
+        class FakeTranscoder:
+            ffmpeg_path = "unused"
+
+            def __init__(self, **kwargs):
+                pass
+
+            def transcode(self, received_source, options, *, output_dir, **kwargs):
+                calls.append((received_source, output_dir))
+                target = (output_dir or received_source.parent) / "converted.mp4"
+                return TranscodeResult(target, received_source, MediaInfo(path=target))
+
+        monkeypatch.setattr(app_module, "VideoTranscoder", FakeTranscoder)
+        monkeypatch.setattr(app_module, "probe_media", lambda *_args: MediaInfo(path=source))
+        window.notify_checkbox.setChecked(False)
+        monkeypatch.chdir(tmp_path.parent)
+        window.worker.run()
+        assert calls == [(source, None)]
+    finally:
+        window.set_running(False)
+        window.close()
+
+
 def test_local_clip_start_uses_fixed_profile_and_running_lock(
     qapp: QApplication,
     isolated_settings: QSettings,

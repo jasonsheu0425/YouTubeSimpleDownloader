@@ -774,7 +774,7 @@ class LocalTranscodeWorker(QThread):
     def __init__(
         self,
         paths: list[str],
-        output_dir: Path,
+        output_dir: Path | None,
         options: VideoTranscodeOptions,
         file_exists_action: str,
         *,
@@ -811,7 +811,7 @@ class LocalTranscodeWorker(QThread):
                     result = transcoder.transcode(
                         source,
                         self.options,
-                        output_dir=self.output_dir if str(self.output_dir) else None,
+                        output_dir=self.output_dir,
                         file_exists_action=self.file_exists_action,
                     )
                 except TranscodeCancelled:
@@ -3086,7 +3086,6 @@ class MainWindow(QMainWindow):
         if not videos:
             QMessageBox.warning(self, self.t("error"), self.t("local_video_error"))
             return
-        output_dir = Path("")
 
         options = self.current_video_transcode_options()
         if options.mode == "keep":
@@ -3133,7 +3132,7 @@ class MainWindow(QMainWindow):
         self.set_running(True)
         self.save_settings()
 
-        self.worker = LocalTranscodeWorker(videos, output_dir, options, "number")
+        self.worker = LocalTranscodeWorker(videos, None, options, "number")
         self.worker.status.connect(self.append_status)
         self.worker.finished_ok.connect(self.download_finished)
         self.worker.failed.connect(self.download_failed)
