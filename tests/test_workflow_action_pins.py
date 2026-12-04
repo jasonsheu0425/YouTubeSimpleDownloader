@@ -137,6 +137,29 @@ def test_uses_text_inside_run_block_is_not_an_action(tmp_path: Path) -> None:
     assert verify_workflow_action_pins(tmp_path, (workflow_path,)) == 1
 
 
+@pytest.mark.parametrize("line", [
+    r'  - "us\u0065s": actions/checkout@v7',
+    r'  - "\x75ses": actions/checkout@v7',
+    r'  - &key "uses": actions/checkout@v7',
+    '  - with: {uses: actions/checkout@v7}',
+    '  - with: &mapping',
+])
+def test_special_yaml_cannot_hide_uses_next_to_a_valid_pin(tmp_path: Path, line: str) -> None:
+    valid = f"  - uses: actions/checkout@{ACTION_PINS['actions/checkout'].commit} # v7.0.1"
+    workflow_path = _write_workflow_text(tmp_path, f"steps:\n{valid}\n{line}\n")
+    with pytest.raises(WorkflowActionPinError, match="unsupported uses syntax"):
+        verify_workflow_action_pins(tmp_path, (workflow_path,))
+
+
+def test_key_after_inline_sequence_run_block_is_not_treated_as_script(tmp_path: Path) -> None:
+    workflow_path = _write_workflow_text(
+        tmp_path,
+        'steps:\n  - run: |\n      echo hello\n    "us\\u0065s": actions/checkout@v7\n',
+    )
+    with pytest.raises(WorkflowActionPinError, match="unsupported uses syntax"):
+        verify_workflow_action_pins(tmp_path, (workflow_path,))
+
+
 def test_cli_reports_verified_references() -> None:
     result = subprocess.run(
         [sys.executable, str(CHECK_SCRIPT), "--project-root", str(PROJECT_ROOT)],
