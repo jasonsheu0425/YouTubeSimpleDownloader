@@ -8,6 +8,7 @@ from enum import Enum
 from pathlib import Path
 import tempfile
 
+from .file_lock import exclusive_file_lock
 from .time_range import TimeRange, TimeRangeError
 
 
@@ -127,6 +128,22 @@ def _recover_corrupt_history(
 
 
 def load_history_result(path: Path) -> HistoryLoadResult:
+    result = _load_history_result(path, recover=False)
+    if result.corruption_reason is None:
+        return result
+    try:
+        with exclusive_file_lock(_history_lock_path(path)):
+            # The data may have changed while waiting for the writer.
+            return _load_history_result(path)
+    except OSError as exc:
+        return HistoryLoadResult([], HistoryLoadStatus.READ_ERROR, path, error=exc)
+
+
+def _history_lock_path(path: Path) -> Path:
+    return path.with_name(f".{path.name}.lock")
+
+
+def _load_history_result(path: Path, *, recover: bool = True) -> HistoryLoadResult:
     try:
         path.stat()
     except FileNotFoundError:
@@ -152,6 +169,11 @@ def load_history_result(path: Path) -> HistoryLoadResult:
     items, corruption_reason, corruption_error = _decode_history(payload)
     if items is not None:
         return HistoryLoadResult(items=items, status=HistoryLoadStatus.OK, path=path)
+    if not recover:
+        return HistoryLoadResult(
+            [], HistoryLoadStatus.RECOVERY_FAILED, path,
+            corruption_reason=corruption_reason, error=corruption_error,
+        )
     return _recover_corrupt_history(
         path,
         corruption_reason or "invalid_history",
@@ -160,6 +182,20 @@ def load_history_result(path: Path) -> HistoryLoadResult:
 
 
 def save_history(path: Path, items: list[dict], *, limit: int = 100) -> None:
+    with exclusive_file_lock(_history_lock_path(path)):
+        _save_history(path, items, limit=limit)
+
+
+def update_history(path: Path, record: dict | None) -> HistoryLoadResult:
+    """Append a record, or clear on None, as one cooperative transaction."""
+    with exclusive_file_lock(_history_lock_path(path)):
+        result = _load_history_result(path)
+        if result.safe_to_write:
+            _save_history(path, [record, *result.items] if record is not None else [])
+        return result
+
+
+def _save_history(path: Path, items: list[dict], *, limit: int = 100) -> None:
     payload = json.dumps(items[:limit], ensure_ascii=False, indent=2)
     descriptor = -1
     temporary_path: Path | None = None

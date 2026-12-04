@@ -10,6 +10,7 @@ from PySide6.QtCore import QSettings
 from PySide6.QtWidgets import QListWidgetItem
 
 import ytsimpledownloader.app as app_module
+from ytsimpledownloader import history_store
 from ytsimpledownloader.downloader import VideoInfo
 from ytsimpledownloader.history_store import HistoryLoadResult, HistoryLoadStatus
 
@@ -75,11 +76,11 @@ def test_unsafe_history_state_blocks_all_app_writes(
     saved = []
     try:
         monkeypatch.setattr(
-            app_module,
-            "load_history_result",
-            lambda: _unsafe_result(tmp_path, HistoryLoadStatus.READ_ERROR),
+            history_store,
+            "_load_history_result",
+            lambda *_args, **_kwargs: _unsafe_result(tmp_path, HistoryLoadStatus.READ_ERROR),
         )
-        monkeypatch.setattr(app_module, "save_history", lambda items: saved.append(items))
+        monkeypatch.setattr(history_store, "_save_history", lambda _path, items: saved.append(items))
 
         if operation == "clear":
             window.clear_history()
@@ -179,9 +180,9 @@ def test_history_save_failure_is_nonfatal_and_reported(
     window = app_module.MainWindow()
     try:
         monkeypatch.setattr(
-            app_module,
-            "save_history",
-            lambda _items: (_ for _ in ()).throw(OSError("disk full")),
+            history_store,
+            "_save_history",
+            lambda *_args: (_ for _ in ()).throw(OSError("disk full")),
         )
 
         if operation == "clear":
@@ -215,9 +216,9 @@ def test_download_completion_remains_successful_when_history_save_fails(
         window.notify_checkbox.setChecked(False)
         window.set_running(True)
         monkeypatch.setattr(
-            app_module,
-            "save_history",
-            lambda _items: (_ for _ in ()).throw(OSError("disk full")),
+            history_store,
+            "_save_history",
+            lambda *_args: (_ for _ in ()).throw(OSError("disk full")),
         )
 
         window.download_finished(
