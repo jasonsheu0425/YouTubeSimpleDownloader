@@ -69,6 +69,7 @@ from .history_store import (
     load_history as load_history_from_path,
     load_history_result as load_history_result_from_path,
     save_history as save_history_to_path,
+    update_history as update_history_at_path,
 )
 from .paths import DEFAULT_DOWNLOAD_DIR, PROJECT_DIR, ensure_default_dirs
 from .media_probe import MediaInfo, probe_media
@@ -3275,13 +3276,7 @@ class MainWindow(QMainWindow):
     def add_history(self, info: VideoInfo, url: str, paths: list[str], entry: dict | None = None) -> None:
         video_options = self.current_video_transcode_options()
         time_range = entry.get("time_range") if entry and isinstance(entry.get("time_range"), TimeRange) else None
-        result = load_history_result()
-        self.report_history_load_status(result)
-        if not result.safe_to_write:
-            return
-        items = list(result.items)
-        items.insert(
-            0,
+        self._update_history(
             build_history_record({
                 "time": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
                 "title": info.title,
@@ -3307,25 +3302,13 @@ class MainWindow(QMainWindow):
                 "media_info": entry.get("media_info").summary() if entry and entry.get("media_info") else "",
             }, time_range),
         )
-        try:
-            save_history(items)
-        except OSError as exc:
-            self.append_status(self.t("history_save_failed").format(error=exc))
-            return
-        self.refresh_history()
 
     def add_local_history(self, entry: dict, paths: list[str]) -> None:
         entry_options = entry.get("transcode_options")
         video_options = entry_options if isinstance(entry_options, VideoTranscodeOptions) else self.current_video_transcode_options()
         time_range = entry.get("time_range") if isinstance(entry.get("time_range"), TimeRange) else None
         is_local_clip = entry.get("local_clip") is True
-        result = load_history_result()
-        self.report_history_load_status(result)
-        if not result.safe_to_write:
-            return
-        items = list(result.items)
-        items.insert(
-            0,
+        self._update_history(
             build_history_record({
                 "time": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
                 "title": entry.get("title") or Path(str(entry.get("source_path") or "")).stem,
@@ -3352,12 +3335,6 @@ class MainWindow(QMainWindow):
                 "media_info": entry.get("media_info").summary() if entry.get("media_info") else "",
             }, time_range),
         )
-        try:
-            save_history(items)
-        except OSError as exc:
-            self.append_status(self.t("history_save_failed").format(error=exc))
-            return
-        self.refresh_history()
 
     def report_history_load_status(self, result: HistoryLoadResult) -> None:
         if result.status == HistoryLoadStatus.RECOVERED_CORRUPT and result.backup_path is not None:
@@ -3398,17 +3375,20 @@ class MainWindow(QMainWindow):
             self.history_list.addItem(row)
 
     def clear_history(self) -> None:
-        result = load_history_result()
-        self.report_history_load_status(result)
-        if not result.safe_to_write:
-            return
+        if self._update_history(None):
+            self.append_status(self.t("history_cleared"))
+
+    def _update_history(self, record: dict | None) -> bool:
         try:
-            save_history([])
+            result = update_history_at_path(HISTORY_PATH, record)
         except OSError as exc:
             self.append_status(self.t("history_save_failed").format(error=exc))
-            return
+            return False
+        self.report_history_load_status(result)
+        if not result.safe_to_write:
+            return False
         self.refresh_history()
-        self.append_status(self.t("history_cleared"))
+        return True
 
     def open_selected_history_file(self, *_args) -> None:
         item = self.history_list.currentItem()
