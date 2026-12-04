@@ -1019,6 +1019,9 @@ class MainWindow(QMainWindow):
         self.queue_worker: QueueBuildWorker | None = None
         self._local_clip_probe_workers: set[LocalClipProbeWorker] = set()
         self.local_clip_probe_finished.connect(self.release_local_clip_probe_worker)
+        self._shutdown_timer = QTimer(self)
+        self._shutdown_timer.setInterval(100)
+        self._shutdown_timer.timeout.connect(self._finish_deferred_close)
         self.update_network_manager = QNetworkAccessManager(self)
         self.update_reply: QNetworkReply | None = None
         self.available_update: UpdateInfo | None = None
@@ -2080,7 +2083,7 @@ class MainWindow(QMainWindow):
             reply.deleteLater()
 
     def maybe_check_for_updates(self) -> None:
-        if not self.update_check_checkbox.isChecked() or self.update_reply is not None:
+        if self._shutdown_timer.isActive() or not self.update_check_checkbox.isChecked() or self.update_reply is not None:
             return
         last_check = self.settings.value("last_update_check_utc", "")
         if not should_check_for_updates(last_check):
@@ -2477,6 +2480,8 @@ class MainWindow(QMainWindow):
         self.preview_timer.start()
 
     def start_preview(self) -> None:
+        if self._shutdown_timer.isActive():
+            return
         if self.preview_worker and self.preview_worker.isRunning():
             return
 
@@ -3560,21 +3565,34 @@ class MainWindow(QMainWindow):
         self.settings.setValue("trim_end", self.trim_end_input.text().strip())
         self.settings.setValue("window_size", self.size())
 
+    def _has_running_workers(self) -> bool:
+        return any(
+            worker is not None and worker.isRunning()
+            for worker in (self.worker, self.preview_worker, self.queue_worker, *self._local_clip_probe_workers)
+        )
+
+    def _finish_deferred_close(self) -> None:
+        if not self._has_running_workers():
+            self.close()
+
     def closeEvent(self, event) -> None:  # noqa: N802
-        if self.worker and self.worker.isRunning():
-            self.cancel_download()
-            event.ignore()
-            return
-        for probe_worker in tuple(self._local_clip_probe_workers):
-            probe_worker.cancel()
-        for probe_worker in tuple(self._local_clip_probe_workers):
-            if probe_worker.isRunning():
-                probe_worker.wait(16_000)
+        self.preview_timer.stop()
         if self.update_reply is not None:
             reply = self.update_reply
             self.update_reply = None
             reply.abort()
             reply.deleteLater()
+        if self._has_running_workers():
+            if not self._shutdown_timer.isActive():
+                if self.worker and self.worker.isRunning():
+                    self.cancel_download()
+                for probe_worker in tuple(self._local_clip_probe_workers):
+                    probe_worker.cancel()
+                self.setEnabled(False)
+                self._shutdown_timer.start()
+            event.ignore()
+            return
+        self._shutdown_timer.stop()
         self.save_settings()
         super().closeEvent(event)
 
