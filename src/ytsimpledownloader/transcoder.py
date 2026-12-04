@@ -418,7 +418,7 @@ class VideoTranscoder:
     @staticmethod
     def _create_local_clip_partial_path(output_path: Path) -> Path:
         descriptor, temporary_name = tempfile.mkstemp(
-            prefix=f"{output_path.stem}.partial-",
+            prefix=".ytsd.partial-",
             suffix=output_path.suffix,
             dir=output_path.parent,
         )

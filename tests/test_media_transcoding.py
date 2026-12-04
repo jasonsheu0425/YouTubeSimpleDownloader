@@ -476,6 +476,16 @@ def test_transcode_number_never_clobbers_racing_file(sample_video, ffmpeg_path, 
     assert sample_video.is_file()
 
 
+def test_transcode_partial_name_is_bounded_independently_of_final_name(tmp_path):
+    final = tmp_path / ("a" * 240 + "_h264.mkv")
+    partial = VideoTranscoder._create_local_clip_partial_path(final)
+    assert partial.parent == tmp_path
+    assert partial.suffix == ".mkv"
+    assert ".partial-" in partial.name
+    assert len(partial.name) < 64
+    assert not final.exists()
+
+
 def test_probe_reads_basic_media_info(sample_video: Path, ffmpeg_path: str) -> None:
     info = probe_media(sample_video, ffmpeg_path)
 
