@@ -45,6 +45,7 @@ from .downloader import (
     AUDIO_FORMATS,
     VIDEO_FORMATS,
     DownloadCancelled,
+    DownloadCommitIncomplete,
     OutputOptions,
     SingleVideoDownloader,
     VideoInfo,
@@ -415,7 +416,7 @@ class DownloadWorker(QThread):
                         task.last_error = error_info.kind.value
                         task.error = error_info.kind.value
                         task.friendly_error = error_info.message_key or ""
-                        if task.attempts <= task.max_retries:
+                        if task.attempts <= task.max_retries and not isinstance(exc, DownloadCommitIncomplete):
                             self.status.emit(
                                 self.retry_attempt_template.format(
                                     attempt=task.attempts,

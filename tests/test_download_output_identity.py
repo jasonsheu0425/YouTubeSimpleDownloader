@@ -86,7 +86,7 @@ def test_target_collision_behavior_is_preserved(
         assert target.read_bytes() == b"existing user file fixture"
     else:
         assert not skipped and selected == target
-        assert not target.exists()
+        assert target.read_bytes() == b"existing user file fixture"
 
 
 @pytest.mark.parametrize("suffix", [".mp3", ".m4a", ".opus", ".wav", ".flac", ".mp4", ".mkv", ".webm"])

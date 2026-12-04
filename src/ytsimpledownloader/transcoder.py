@@ -343,11 +343,7 @@ class VideoTranscoder:
             if not info.video_codec:
                 raise RuntimeError(f"Could not verify output video: {info.error or 'no video stream found'}")
             self._emit("Verifying transcoded output...")
-            self._run_ffmpeg(
-                [self.ffmpeg_path, "-hide_banner", "-v", "error", "-xerror", "-i", str(partial_path),
-                 "-map", "0:v:0", "-map", "0:a?", "-progress", "pipe:1", "-nostats", "-f", "null", "-"],
-                info.duration,
-            )
+            self.verify_output_decode(partial_path, video=True, duration=info.duration)
             if self.cancel_event and self.cancel_event.is_set():
                 raise TranscodeCancelled("Transcode cancelled by user.")
             os.replace(partial_path, output_path)
@@ -371,6 +367,16 @@ class VideoTranscoder:
             self._emit(f"Media info note: {info.error}")
         self._emit(f"Media info: {info.summary()}")
         return TranscodeResult(output_path, source, info)
+
+    def verify_output_decode(
+        self, path: Path, *, video: bool, duration: float | None = None,
+    ) -> None:
+        mapping = ["-map", "0:v:0", "-map", "0:a?"] if video else ["-map", "0:a:0"]
+        self._run_ffmpeg(
+            [self.ffmpeg_path, "-hide_banner", "-v", "error", "-xerror", "-abort_on", "empty_output",
+             "-i", str(path), *mapping, "-progress", "pipe:1", "-nostats", "-f", "null", "-"],
+            duration,
+        )
 
     def _transcode_local_clip(
         self,
