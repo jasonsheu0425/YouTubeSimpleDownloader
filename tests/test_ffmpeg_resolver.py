@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import hashlib
+import json
+import os
 from pathlib import Path
 
 import pytest
@@ -54,3 +57,34 @@ def test_imageio_fallback_below_minimum_is_rejected(tmp_path: Path, monkeypatch)
 
     assert any("checking imageio-ffmpeg fallback" in message for message in messages)
     assert any("required minimum 8.1.2" in message for message in messages)
+
+
+@pytest.mark.parametrize("case", ["valid", "missing", "tampered", "bad-policy"])
+def test_frozen_runtime_authenticates_before_execution(tmp_path, monkeypatch, case):
+    monkeypatch.setattr(ffmpeg_resolver.sys, "frozen", True, raising=False)
+    monkeypatch.setattr(ffmpeg_resolver.sys, "_MEIPASS", str(tmp_path), raising=False)
+    candidate = tmp_path / "ffmpeg" / "ffmpeg.exe"
+    candidate.parent.mkdir()
+    if case != "missing":
+        candidate.write_bytes(b"expected" if case != "tampered" else b"tampered")
+    policy = tmp_path / "security" / "artifact_hashes.json"
+    policy.parent.mkdir()
+    expected = hashlib.sha256(b"expected").hexdigest() if case != "bad-policy" else "invalid"
+    policy.write_text(json.dumps({"artifacts": {"ffmpeg_windows_x64": {"sha256": expected}}}), encoding="utf-8")
+    called = []
+
+    def read_version(path):
+        called.append(path)
+        return (8, 1, 2), "8.1.2"
+
+    monkeypatch.setattr(ffmpeg_resolver, "_read_ffmpeg_version", read_version)
+    monkeypatch.setattr(ffmpeg_resolver.imageio_ffmpeg, "get_ffmpeg_exe", lambda: pytest.fail("unexpected fallback"))
+    previous_path = os.environ.get("PATH")
+    if case == "valid":
+        assert Path(ffmpeg_resolver.ensure_ffmpeg_exe()) == candidate
+        assert called == [candidate]
+    else:
+        with pytest.raises(RuntimeError, match="integrity verification failed"):
+            ffmpeg_resolver.ensure_ffmpeg_exe()
+        assert not called
+    assert os.environ.get("PATH") == previous_path
