@@ -13,6 +13,7 @@ from .time_range import TimeRange, TimeRangeError
 
 
 HISTORY_SCHEMA_VERSION = 3
+HISTORY_LOCK_TIMEOUT = 2.0
 
 
 class HistoryLoadStatus(str, Enum):
@@ -132,7 +133,7 @@ def load_history_result(path: Path) -> HistoryLoadResult:
     if result.corruption_reason is None:
         return result
     try:
-        with exclusive_file_lock(_history_lock_path(path)):
+        with exclusive_file_lock(_history_lock_path(path), timeout=HISTORY_LOCK_TIMEOUT):
             # The data may have changed while waiting for the writer.
             return _load_history_result(path)
     except OSError as exc:
@@ -182,13 +183,13 @@ def _load_history_result(path: Path, *, recover: bool = True) -> HistoryLoadResu
 
 
 def save_history(path: Path, items: list[dict], *, limit: int = 100) -> None:
-    with exclusive_file_lock(_history_lock_path(path)):
+    with exclusive_file_lock(_history_lock_path(path), timeout=HISTORY_LOCK_TIMEOUT):
         _save_history(path, items, limit=limit)
 
 
 def update_history(path: Path, record: dict | None) -> HistoryLoadResult:
     """Append a record, or clear on None, as one cooperative transaction."""
-    with exclusive_file_lock(_history_lock_path(path)):
+    with exclusive_file_lock(_history_lock_path(path), timeout=HISTORY_LOCK_TIMEOUT):
         result = _load_history_result(path)
         if result.safe_to_write:
             _save_history(path, [record, *result.items] if record is not None else [])

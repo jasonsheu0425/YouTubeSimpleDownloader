@@ -33,4 +33,15 @@ def exclusive_file_lock(path: Path, *, timeout: float = 0.5) -> Iterator[None]:
                 if monotonic() >= deadline:
                     raise TimeoutError(f"Could not acquire file lock: {path}") from exc
                 sleep(0.025)
-        yield  # Closing the handle releases the lock on both platforms.
+        try:
+            yield
+        finally:
+            try:
+                if os.name == "nt":
+                    handle.seek(0)
+                    msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+                else:
+                    fcntl.flock(handle, fcntl.LOCK_UN)
+            except OSError:
+                # Closing the handle still releases the lock; do not mask the operation.
+                pass
