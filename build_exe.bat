@@ -66,6 +66,7 @@ set "PYINSTALLER_PATH="
     --additional-hooks-dir hooks ^
     --icon "src\ytsimpledownloader\assets\app_icon.ico" ^
     --add-data "src\ytsimpledownloader\assets\app_icon.ico;ytsimpledownloader\assets" ^
+    --add-data "security\artifact_hashes.json;security" ^
     --collect-all yt_dlp ^
     --add-binary "ffmpeg\ffmpeg.exe;ffmpeg" ^
     run_app.py
