@@ -18,7 +18,10 @@ WORKFLOW_DIRECTORY = Path(".github/workflows")
 FULL_SHA_PATTERN = re.compile(r"^[0-9a-f]{40}$")
 USES_KEY = re.compile(r"^\s*(?:-\s+)?(?:uses|'uses'|\"uses\")\s*:\s*(?P<value>.*)$")
 USES_TOKEN = re.compile(r"(?:^|[\s\[{,])(?:uses|'uses'|\"uses\")\s*:")
-EXPLICIT_USES_KEY = re.compile(r"^\s*(?:-\s+)?\?\s+(?:uses|'uses'|\"uses\")(?:\s+#.*)?\s*$")
+SIMPLE_MAPPING = re.compile(
+    r"""^(?P<indent> *)(?P<sequence>- +)?(?P<quote>['"]?)(?P<key>[A-Za-z0-9_-]+)"""
+    r"(?P=quote) *:(?: +(?P<value>.*))?$"
+)
 ACTION_VALUE = re.compile(
     r"(?P<quote>['\"]?)(?P<action>[A-Za-z0-9._/-]+)@(?P<reference>[A-Za-z0-9._-]+)"
     r"(?P=quote)(?:\s+#\s*(?P<release>[^\s]+))?\s*"
@@ -26,7 +29,7 @@ ACTION_VALUE = re.compile(
 LOCAL_VALUE = re.compile(
     r"(?P<quote>['\"]?)(?P<path>\./[^\s#'\"]+)(?P=quote)(?:\s+#.*)?\s*"
 )
-BLOCK_SCALAR = re.compile(r"^\s*(?:-\s+)?[^:#]+:\s*[|>][-+]?\s*(?:#.*)?$")
+BLOCK_SCALAR = re.compile(r"[|>][-+]? *(?:#.*)?$")
 
 
 @dataclass(frozen=True)
@@ -85,24 +88,32 @@ def verify_workflow_action_pins(
         except OSError as exc:
             raise WorkflowActionPinError(f"Unable to read workflow {relative_path}: {exc}") from exc
 
-        block_indent: int | None = None
+        block_parent: int | None = None
+        block_content: int | None = None
         for line_number, line in enumerate(lines, start=1):
             stripped = line.lstrip()
-            if not stripped or stripped.startswith("#"):
+            if not stripped:
                 continue
 
             indent = len(line) - len(stripped)
-            if block_indent is not None:
-                if indent > block_indent:
+            if block_parent is not None:
+                if indent > block_parent and (block_content is None or indent >= block_content):
+                    block_content = indent if block_content is None else block_content
                     continue
-                block_indent = None
+                block_parent = block_content = None
+            if stripped.startswith("#"):
+                continue
             location = f"{relative_path}:{line_number}"
             match = USES_KEY.fullmatch(line)
             if match is None:
-                if USES_TOKEN.search(line) or EXPLICIT_USES_KEY.fullmatch(line):
+                mapping = SIMPLE_MAPPING.fullmatch(line)
+                if USES_TOKEN.search(line) or mapping is None:
                     raise WorkflowActionPinError(f"{location} has unsupported uses syntax.")
-                if BLOCK_SCALAR.fullmatch(line):
-                    block_indent = indent
+                scalar = mapping.group("value") or ""
+                if BLOCK_SCALAR.fullmatch(scalar):
+                    block_parent = indent + len(mapping.group("sequence") or "")
+                elif scalar.startswith(("{", "[", "&", "*", "!", "|", ">")):
+                    raise WorkflowActionPinError(f"{location} has unsupported uses syntax.")
                 continue
 
             raw_value = match.group("value")
