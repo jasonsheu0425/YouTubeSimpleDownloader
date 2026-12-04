@@ -10,6 +10,7 @@ from threading import Event
 import pytest
 from yt_dlp import YoutubeDL
 
+import ytsimpledownloader.downloader as downloader_module
 import ytsimpledownloader.transcoder as transcoder_module
 from ytsimpledownloader.downloader import SingleVideoDownloader
 from ytsimpledownloader.media_probe import MediaInfo, probe_media
@@ -410,6 +411,30 @@ def test_transcode_overwrite_real_ffmpeg_replaces_after_success(
     assert sample_video.read_bytes() == source_bytes
     assert list(output_dir.iterdir()) == [target]
     subprocess.run([ffmpeg_path, "-v", "error", "-i", str(target), "-f", "null", "-"], check=True)
+
+
+@pytest.mark.parametrize("mode", ["mp3", "mp4"])
+def test_staged_download_overwrite_with_real_local_media(
+    sample_video: Path, ffmpeg_path: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str,
+) -> None:
+    folder = tmp_path / "100% output"
+    folder.mkdir()
+    target = folder / f"existing.{mode}"
+    target.write_bytes(b"old output")
+    monkeypatch.setattr(SingleVideoDownloader, "_ensure_ffmpeg_exe", lambda self: ffmpeg_path)
+    monkeypatch.setattr(downloader_module, "collect_runtime_diagnostics", lambda: None)
+    monkeypatch.setattr(downloader_module, "validate_youtube_url", lambda url: url)
+    downloader = SingleVideoDownloader(folder, file_exists_action="overwrite")
+    monkeypatch.setattr(downloader_module, "javascript_runtime_options", lambda _diagnostics: {})
+    original_opts = downloader._base_opts
+    monkeypatch.setattr(downloader, "_base_opts", lambda: {**original_opts(), "enable_file_urls": True})
+    monkeypatch.setattr(downloader, "expected_output_path", lambda *_args: target)
+
+    result, = downloader.download(sample_video.as_uri(), mode)
+
+    assert result.path == target
+    assert target.read_bytes() != b"old output"
+    assert not list(folder.glob(".ytsd-overwrite-*"))
 
 
 def test_probe_reads_basic_media_info(sample_video: Path, ffmpeg_path: str) -> None:

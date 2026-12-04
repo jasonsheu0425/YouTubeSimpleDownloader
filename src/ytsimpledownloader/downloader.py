@@ -1,7 +1,12 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+import json
+import os
 from pathlib import Path, PurePosixPath, PureWindowsPath
+import shutil
+import stat
+import tempfile
 from threading import Event
 from typing import Callable, Literal
 from urllib.parse import parse_qs, urlparse
@@ -10,10 +15,11 @@ from yt_dlp import YoutubeDL
 from yt_dlp.utils import download_range_func
 
 from .ffmpeg_resolver import ensure_ffmpeg_exe
+from .file_lock import exclusive_file_lock
 from .media_probe import probe_media
 from .network_security import YOUTUBE_HOSTS, YOUTUBE_SHORT_HOSTS, validate_youtube_url
 from .time_range import TimeRange
-from .transcoder import VideoTranscodeOptions, VideoTranscoder
+from .transcoder import TranscodeCancelled, VideoTranscodeOptions, VideoTranscoder
 from .yt_dlp_runtime import collect_runtime_diagnostics, javascript_runtime_options
 
 
@@ -55,6 +61,10 @@ class YtDlpLogger:
 
 class DownloadCancelled(Exception):
     """Raised when the user cancels an active download."""
+
+
+class DownloadCommitIncomplete(OSError):
+    """One output was committed; do not automatically retry the download."""
 
 
 @dataclass(frozen=True)
@@ -255,6 +265,8 @@ class SingleVideoDownloader:
         if skipped:
             self._emit(f"{label} skipped, file already exists: {target_path}")
             return DownloadResult("mp3", target_path, skipped=True)
+        if self.file_exists_action == "overwrite":
+            return self._download_overwrite(url, "mp3", target_path, self._audio_options())
 
         info = self._run_yt_dlp(
             url,
@@ -280,14 +292,13 @@ class SingleVideoDownloader:
             self._emit(f"{label} skipped, file already exists: {target_path}")
             return DownloadResult("mp4", target_path, skipped=True)
 
-        info = self._run_yt_dlp(
-            url,
-            {
-                "format": self._video_format_selector(),
-                "merge_output_format": self.video_format,
-            },
-            target_path,
-        )
+        mode_options = {
+            "format": self._video_format_selector(),
+            "merge_output_format": self.video_format,
+        }
+        if self.file_exists_action == "overwrite":
+            return self._download_overwrite(url, "mp4", target_path, mode_options)
+        info = self._run_yt_dlp(url, mode_options, target_path)
         path = self._expected_path(info, suffix, target_path)
         self._emit(f"{label} saved: {path}")
 
@@ -310,6 +321,116 @@ class SingleVideoDownloader:
             )
             path = result.path
         return DownloadResult("mp4", path)
+
+    def _download_overwrite(
+        self, url: str, mode: Literal["mp3", "mp4"], target: Path, mode_options: dict,
+    ) -> DownloadResult:
+        self._check_download_cancelled()
+        options = self.video_processing_options.normalized()
+        converted = None
+        if mode == "mp4" and (options.needs_transcode() or options.prefer_compatible()):
+            converted = self._converted_path(target, options)
+        expected = {path: self._output_identity(path) for path in (target, converted) if path is not None}
+        parent = target.parent.resolve()
+        stage = Path(tempfile.mkdtemp(prefix=".ytsd-overwrite-", dir=parent))
+        keep_stage = False
+        try:
+            staged = stage / ("media" + target.suffix)
+            info = self._run_yt_dlp(url, mode_options, staged)
+            media = self._expected_path(info, target.suffix, staged)
+            if media.is_symlink() or media.resolve().parent != stage:
+                raise ValueError("Download output escaped its staging directory.")
+            self._check_download_cancelled()
+            transcoder = VideoTranscoder(
+                self.ffmpeg_path, progress_callback=self._emit, cancel_event=self.cancel_event,
+            )
+            outputs = [(media, target)]
+            if converted is not None and (
+                options.needs_transcode() or not self._is_video_compatible(media, options)
+            ):
+                result = transcoder.transcode(
+                    media, replace(options, keep_original=True), output_dir=stage, file_exists_action="number",
+                )
+                outputs = outputs if options.keep_original else []
+                outputs.append((result.path, converted))
+            for candidate, _destination in outputs:
+                if candidate.is_symlink() or candidate.resolve().parent != stage or not candidate.is_file():
+                    raise ValueError("Invalid staged download output.")
+                if candidate.stat().st_size == 0:
+                    raise RuntimeError("Download produced an empty output file.")
+                transcoder.verify_output_decode(candidate, video=mode == "mp4")
+            self._check_download_cancelled()
+
+            with exclusive_file_lock(parent / ".ytsd-download.lock"):
+                for _candidate, destination in outputs:
+                    if self._output_identity(destination) != expected[destination]:
+                        raise FileExistsError(f"Download target changed before overwrite: {destination}")
+                if len(outputs) > 1:
+                    backup = None
+                    if expected[target] is not None:
+                        backup = stage / ("previous-original" + target.suffix)
+                        shutil.copy2(target, backup)
+                        if self._output_identity(target) != expected[target]:
+                            raise FileExistsError(f"Download target changed during backup: {target}")
+                    (stage / "recovery.json").write_text(json.dumps({
+                        "original_target": target.name,
+                        "converted_target": outputs[-1][1].name,
+                        "original_backup": backup.name if backup is not None else None,
+                    }), encoding="utf-8")
+                self._check_download_cancelled()
+                for candidate, destination in outputs:
+                    self._check_download_cancelled()
+                    if self._output_identity(destination) != expected[destination]:
+                        raise FileExistsError(f"Download target changed before overwrite: {destination}")
+                    if expected[destination] is None:
+                        self._publish_new_output(candidate, destination)
+                    else:
+                        os.replace(candidate, destination)
+                    keep_stage = len(outputs) > 1
+                keep_stage = False
+            path = outputs[-1][1]
+            self._emit(f"{path.suffix[1:].upper()} saved: {path}")
+            return DownloadResult(mode, path)
+        except (OSError, DownloadCancelled) as exc:
+            if keep_stage:
+                raise DownloadCommitIncomplete(
+                    f"Overwrite only partially committed. Recovery files retained at: {stage}"
+                ) from exc
+            raise
+        except TranscodeCancelled as exc:
+            raise DownloadCancelled(str(exc)) from exc
+        finally:
+            if keep_stage:
+                self._emit(f"Overwrite only partially committed. Recovery files retained at: {stage}")
+            elif stage.resolve() == stage and stage.parent == parent:
+                try:
+                    shutil.rmtree(stage)
+                except OSError as exc:
+                    self._emit(f"Could not clean download staging directory {stage}: {exc}")
+
+    @staticmethod
+    def _publish_new_output(candidate: Path, destination: Path) -> None:
+        if os.name == "nt":
+            os.rename(candidate, destination)
+        else:
+            # Link is no-clobber; the staging directory owns the extra name.
+            os.link(candidate, destination)
+
+    def _output_identity(self, path: Path) -> tuple[int, int, int, int, int] | None:
+        self._require_contained_output_path(path)
+        try:
+            info = path.lstat()
+        except FileNotFoundError:
+            return None
+        if not stat.S_ISREG(info.st_mode) or (
+            getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+        ):
+            raise ValueError(f"Download target is not a regular file: {path}")
+        return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+    def _check_download_cancelled(self) -> None:
+        if self.cancel_event is not None and self.cancel_event.is_set():
+            raise DownloadCancelled("Download cancelled by user.")
 
     def expected_output_path(
         self,
@@ -337,6 +458,9 @@ class SingleVideoDownloader:
         options = self.video_processing_options.normalized()
         if not (options.needs_transcode() or options.prefer_compatible()):
             return source_path
+        return self._converted_path(source_path, options)
+
+    def _converted_path(self, source_path: Path, options: VideoTranscodeOptions) -> Path:
         target = source_path.with_name(f"{source_path.stem}{options.suffix}{options.output_suffix()}")
         if target.resolve() == source_path.resolve():
             target = source_path.with_name(f"{source_path.stem}_converted{options.output_suffix()}")
@@ -364,7 +488,6 @@ class SingleVideoDownloader:
         if self.file_exists_action == "skip":
             return target_path, True
         if self.file_exists_action == "overwrite":
-            target_path.unlink()
             return target_path, False
 
         return self._numbered_path(target_path), False
@@ -381,7 +504,7 @@ class SingleVideoDownloader:
         url = validate_youtube_url(url)
         self._require_contained_output_path(target_path)
         opts = self._base_opts()
-        opts["outtmpl"] = str(target_path.with_suffix(".%(ext)s"))
+        opts["outtmpl"] = str(target_path.with_suffix("")).replace("%", "%%") + ".%(ext)s"
         opts["progress_hooks"] = [self._progress_hook]
         opts.update(self._download_range_options())
         opts.update(mode_options)
