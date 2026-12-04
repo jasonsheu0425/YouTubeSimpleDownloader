@@ -191,7 +191,7 @@ Build the self-signed Inno Setup installer after the EXE bundle is ready:
 Expected installer:
 
 ```text
-release\YouTubeSimpleDownloader_Setup_v0.12.0-inno-self-signed.exe
+release\YouTubeSimpleDownloader_Setup_v0.12.1-inno-self-signed.exe
 ```
 
 The installer builder also emits a CycloneDX SBOM and a local build-integrity

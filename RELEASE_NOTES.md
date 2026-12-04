@@ -1,4 +1,23 @@
-# YouTube Simple Downloader v0.12.0
+# YouTube Simple Downloader v0.12.1
+
+## v0.12.1 - Reliability Maintenance
+
+- Download overwrites keep the existing file until the staged download and
+  post-processing output pass verification. If publication of a two-file
+  result is interrupted, the app reports separately retained recovery files.
+- Local transcodes stage incomplete output away from the final name and use
+  the source folder by default. Closing the window waits for background work
+  without blocking the event loop.
+- History updates and corruption recovery coordinate across current app
+  instances. The history format and settings storage are unchanged.
+- The packaged app checks the pinned FFmpeg 8.1.2 executable before running it.
+  The Actions pin checker rejects unsupported YAML structures instead of
+  silently skipping them.
+- Updated yt-dlp to the official 2026.11.23 stable release. The release
+  continues to use the existing dependency locks, SBOM, provenance, and signing
+  policy.
+
+Dedicated-user Windows install, interactive GUI, and uninstall QA is pending.
 
 ## v0.12.0 - Maintenance & Build Integrity
 
