@@ -229,7 +229,7 @@ def test_sbom_lists_runtime_packages_and_hashes_every_bundled_file(tmp_path, mon
         for component in first["components"]
         if component["type"] == "library"
     }
-    assert packages["yt-dlp"] == "2026.8.19"
+    assert packages["yt-dlp"] == "2026.11.23"
     assert packages["setuptools"] == "82.0.1"
     assert all(
         component["bom-ref"] == component["purl"]
