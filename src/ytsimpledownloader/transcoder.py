@@ -294,38 +294,18 @@ class VideoTranscoder:
             validate_against_duration(time_range, duration_seconds)
             return self._transcode_local_clip(source, output_path, options, time_range)
 
-        if file_exists_action == "overwrite":
-            return self._transcode_overwrite(source, output_path, options, source_info)
+        return self._transcode_staged(
+            source, output_path, options, source_info, overwrite=file_exists_action == "overwrite",
+        )
 
-        command = self.build_command(source, output_path, options)
-        self._emit(f"Transcoding: {source.name}")
-        stderr_tail = self._run_ffmpeg(command, source_info.duration)
-        if self.cancel_event and self.cancel_event.is_set():
-            if output_path.exists():
-                try:
-                    output_path.unlink()
-                except OSError:
-                    pass
-            raise TranscodeCancelled("Transcode cancelled by user.")
-        if not output_path.exists():
-            raise RuntimeError(stderr_tail or "FFmpeg did not create an output file.")
-
-        if not options.keep_original and source.exists() and source.resolve() != output_path.resolve():
-            source.unlink()
-
-        info = probe_media(output_path, self.ffmpeg_path)
-        self._emit(f"Transcoded: {output_path}")
-        if info.error:
-            self._emit(f"Media info note: {info.error}")
-        self._emit(f"Media info: {info.summary()}")
-        return TranscodeResult(output_path, source, info)
-
-    def _transcode_overwrite(
+    def _transcode_staged(
         self,
         source: Path,
         output_path: Path,
         options: VideoTranscodeOptions,
         source_info: MediaInfo,
+        *,
+        overwrite: bool,
     ) -> TranscodeResult:
         partial_path = self._create_local_clip_partial_path(output_path)
         finalized = False
@@ -342,11 +322,15 @@ class VideoTranscoder:
                 raise TranscodeCancelled("Transcode cancelled by user.")
             if not info.video_codec:
                 raise RuntimeError(f"Could not verify output video: {info.error or 'no video stream found'}")
-            self._emit("Verifying transcoded output...")
-            self.verify_output_decode(partial_path, video=True, duration=info.duration)
+            if overwrite:
+                self._emit("Verifying transcoded output...")
+                self.verify_output_decode(partial_path, video=True, duration=info.duration)
             if self.cancel_event and self.cancel_event.is_set():
                 raise TranscodeCancelled("Transcode cancelled by user.")
-            os.replace(partial_path, output_path)
+            if overwrite:
+                os.replace(partial_path, output_path)
+            else:
+                self._publish_no_clobber(partial_path, output_path)
             finalized = True
         finally:
             if not finalized:
@@ -402,6 +386,8 @@ class VideoTranscoder:
                 raise RuntimeError(stderr_tail or "FFmpeg did not create an output file.")
 
             info = probe_media(partial_path, self.ffmpeg_path)
+            if self.cancel_event and self.cancel_event.is_set():
+                raise TranscodeCancelled("Transcode cancelled by user.")
             self._finalize_local_clip_output(partial_path, output_path)
             finalized = True
         finally:
@@ -443,8 +429,15 @@ class VideoTranscoder:
     def _finalize_local_clip_output(partial_path: Path, output_path: Path) -> None:
         if output_path.exists():
             raise FileExistsError(f"Local Clip output already exists: {output_path}")
-        # On Windows, os.rename refuses to replace an existing destination.
-        os.rename(partial_path, output_path)
+        VideoTranscoder._publish_no_clobber(partial_path, output_path)
+
+    @staticmethod
+    def _publish_no_clobber(partial_path: Path, output_path: Path) -> None:
+        if os.name == "nt":
+            os.rename(partial_path, output_path)
+        else:
+            os.link(partial_path, output_path)
+            VideoTranscoder._remove_owned_partial(partial_path)
 
     @staticmethod
     def _remove_owned_partial(partial_path: Path) -> None:

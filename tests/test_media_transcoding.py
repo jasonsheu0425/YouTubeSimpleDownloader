@@ -437,6 +437,45 @@ def test_staged_download_overwrite_with_real_local_media(
     assert not list(folder.glob(".ytsd-overwrite-*"))
 
 
+@pytest.mark.parametrize("action", ["number", "skip"])
+def test_transcode_failure_never_publishes_final_name(sample_video, ffmpeg_path, tmp_path, monkeypatch, action):
+    folder = tmp_path / "output"
+    transcoder = VideoTranscoder(ffmpeg_path)
+
+    def fail(command, _duration):
+        Path(command[-1]).write_bytes(b"unfinished media")
+        raise TranscodeCancelled("cancelled")
+
+    monkeypatch.setattr(transcoder, "_run_ffmpeg", fail)
+    with pytest.raises(TranscodeCancelled):
+        transcoder.transcode(
+            sample_video, VideoTranscodeOptions(mode="transcode", keep_original=False),
+            output_dir=folder, file_exists_action=action,
+        )
+    assert not list(folder.iterdir())
+    assert sample_video.is_file()
+
+
+def test_transcode_number_never_clobbers_racing_file(sample_video, ffmpeg_path, tmp_path, monkeypatch):
+    folder = tmp_path / "output"
+    final = folder / "sample_h264.mp4"
+    publish = VideoTranscoder._publish_no_clobber
+
+    def create_competing_output(partial, target):
+        assert target == final
+        final.write_bytes(b"competing output")
+        publish(partial, target)
+
+    monkeypatch.setattr(VideoTranscoder, "_publish_no_clobber", staticmethod(create_competing_output))
+    with pytest.raises(FileExistsError):
+        VideoTranscoder(ffmpeg_path).transcode(
+            sample_video, VideoTranscodeOptions(mode="transcode", keep_original=False), output_dir=folder,
+        )
+    assert final.read_bytes() == b"competing output"
+    assert list(folder.iterdir()) == [final]
+    assert sample_video.is_file()
+
+
 def test_probe_reads_basic_media_info(sample_video: Path, ffmpeg_path: str) -> None:
     info = probe_media(sample_video, ffmpeg_path)
 
