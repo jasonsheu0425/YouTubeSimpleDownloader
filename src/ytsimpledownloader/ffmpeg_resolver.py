@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 import hashlib
+import json
 import logging
 import os
 from pathlib import Path
@@ -9,6 +10,7 @@ import re
 from shutil import copy2
 import subprocess
 import sys
+import tempfile
 
 import imageio_ffmpeg
 
@@ -24,14 +26,25 @@ FFMPEG_VERSION_PATTERN = re.compile(r"ffmpeg version\s+(\d+)\.(\d+)(?:\.(\d+))?"
 
 def _bundled_ffmpeg_candidates() -> list[Path]:
     if getattr(sys, "frozen", False):
-        bundle_root = Path(getattr(sys, "_MEIPASS", Path(sys.executable).resolve().parent))
-        executable_root = Path(sys.executable).resolve().parent
-        return [
-            bundle_root / "ffmpeg" / "ffmpeg.exe",
-            executable_root / "_internal" / "ffmpeg" / "ffmpeg.exe",
-            executable_root / "ffmpeg" / "ffmpeg.exe",
-        ]
+        return [_bundle_root() / "ffmpeg" / "ffmpeg.exe"]
     return [Path(__file__).resolve().parents[2] / "ffmpeg" / "ffmpeg.exe"]
+
+
+def _bundle_root() -> Path:
+    return Path(getattr(sys, "_MEIPASS", Path(sys.executable).resolve().parent / "_internal")).resolve()
+
+
+def _verify_bundled_ffmpeg(path: Path) -> None:
+    try:
+        policy_path = _bundle_root() / "security" / "artifact_hashes.json"
+        policy = json.loads(policy_path.read_text(encoding="utf-8"))
+        expected = policy["artifacts"]["ffmpeg_windows_x64"]["sha256"]
+        if not isinstance(expected, str) or not re.fullmatch(r"[A-Fa-f0-9]{64}", expected):
+            raise ValueError("Invalid FFmpeg SHA-256 in bundled policy.")
+        if path.resolve() != path or _sha256(path) != expected.lower():
+            raise ValueError("Bundled FFmpeg SHA-256 mismatch.")
+    except (KeyError, OSError, TypeError, ValueError) as exc:
+        raise RuntimeError(f"Bundled FFmpeg integrity verification failed: {exc}") from exc
 
 
 def _read_ffmpeg_version(ffmpeg_path: Path) -> tuple[tuple[int, int, int], str]:
@@ -83,6 +96,12 @@ def _validate_ffmpeg(
 
 
 def resolve_ffmpeg_source(status_callback: StatusCallback | None = None) -> tuple[Path, bool]:
+    if getattr(sys, "frozen", False):
+        candidate, = _bundled_ffmpeg_candidates()
+        _verify_bundled_ffmpeg(candidate)
+        _validate_ffmpeg(candidate, "bundled", status_callback)
+        return candidate, False
+
     for candidate in _bundled_ffmpeg_candidates():
         if candidate.is_file():
             _validate_ffmpeg(candidate, "bundled/manual", status_callback)
@@ -107,15 +126,26 @@ def _sha256(path: Path) -> str:
 
 def ensure_ffmpeg_exe(status_callback: StatusCallback | None = None) -> str:
     source, _is_fallback = resolve_ffmpeg_source(status_callback)
+    if getattr(sys, "frozen", False):
+        return str(source)
     target = FFMPEG_DIR / "ffmpeg.exe"
+    source_hash = _sha256(source)
     needs_sync = (
         not target.exists()
         or target.stat().st_size != source.stat().st_size
-        or _sha256(target) != _sha256(source)
+        or _sha256(target) != source_hash
     )
     if needs_sync:
         target.parent.mkdir(parents=True, exist_ok=True)
-        copy2(source, target)
+        with tempfile.NamedTemporaryFile(prefix=".ffmpeg-", suffix=".tmp", dir=target.parent, delete=False) as handle:
+            temporary = Path(handle.name)
+        try:
+            copy2(source, temporary)
+            if _sha256(temporary) != source_hash:
+                raise RuntimeError("FFmpeg changed while synchronizing the runtime copy.")
+            os.replace(temporary, target)
+        finally:
+            temporary.unlink(missing_ok=True)
 
     ffmpeg_dir = str(target.parent)
     path_entries = os.environ.get("PATH", "").split(os.pathsep)
